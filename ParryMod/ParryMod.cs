@@ -3657,12 +3657,30 @@ namespace ParryMod
             }
             float bandH = (maxY - minY) / n;
             int last = -1; for (int i = 0; i < n; i++) if (hi[i] >= lo[i]) last = i;
+            // Compute lower-trunk reference width & center (15%..45% height) to trim the decorative flared base skirt.
+            float trunkHalfSum = 0f, trunkCenterSum = 0f; int trunkCnt = 0;
+            int tStart = Mathf.Max(0, (int)(n * 0.15f)), tEnd = Mathf.Min(n, (int)(n * 0.45f));
+            for (int i = tStart; i < tEnd; i++)
+            {
+                if (hi[i] < lo[i]) continue;
+                trunkHalfSum += Mathf.Max((hi[i] - lo[i]) / 2f * TendrilHitboxShrink, 0.03f);
+                trunkCenterSum += (lo[i] + hi[i]) / 2f;
+                trunkCnt++;
+            }
+            float trunkHalf = trunkCnt > 0 ? trunkHalfSum / trunkCnt : float.MaxValue;
+            float trunkCenter = trunkCnt > 0 ? trunkCenterSum / trunkCnt : 0f;
+            int skirtCutoff = (int)(n * 0.12f);
             var left = new System.Collections.Generic.List<Vector2>();
             var right = new System.Collections.Generic.List<Vector2>();
             for (int i = 0; i < n; i++)
             {
                 if (hi[i] < lo[i]) continue;
                 float c = (lo[i] + hi[i]) / 2f, half = Mathf.Max((hi[i] - lo[i]) / 2f * TendrilHitboxShrink, 0.03f);
+                if (trunkCnt > 0 && i < skirtCutoff)
+                {
+                    if (half > trunkHalf * 1.05f) half = trunkHalf * 1.05f;
+                    c = Mathf.Lerp(trunkCenter, c, 0.35f);
+                }
                 float yA = minY + bandH * i, yB = yA + bandH;
                 if (i == last) yB -= bandH * 0.5f;   // uç biraz kısa
                 left.Add(new Vector2(c - half, yA)); left.Add(new Vector2(c - half, yB));
@@ -3978,17 +3996,7 @@ namespace ParryMod
             _tendrilsAlive++;
             float tStart = Time.time;
 
-            // Düz hitbox: çıkışın ilk ve inişin son anlarında tendril dümdüz yukarı bir kutu gibi vurur
-            // (tendril'in eğri, geniş açılan kısmı bu anlarda saçma yerlerden vurmasın).
-            float straightW = SpikeHitboxWidth(plume);
-            float baseX = UseTendrilShapeHitbox ? (spanMin + spanMax) / 2f : plume.transform.position.x;
-            GameObject sb = new GameObject("HK Plume Void Straight Hitbox");
-            sb.layer = hitLayer;
-            Rigidbody2D sbrb = sb.AddComponent<Rigidbody2D>(); sbrb.isKinematic = true; sbrb.gravityScale = 0f;
-            BoxCollider2D sbox = sb.AddComponent<BoxCollider2D>(); sbox.isTrigger = true; sbox.enabled = false;
-            DamageHero sbdh = sb.AddComponent<DamageHero>(); sbdh.damageDealt = TendrilDamage; sbdh.hazardType = 1;
-            LineRenderer sbl = null;
-            // Geri çekilme animasyonunun süresi.
+            // Single continuous PolygonCollider2D: removes 0.15s Box/Polygon discontinuity and disables early on retract.
             float downDur = 0.25f;
             try
             {
@@ -3996,7 +4004,6 @@ namespace ParryMod
                 if (dc != null && dc.frames != null && dc.fps > 0f) downDur = dc.frames.Length / dc.fps;
             }
             catch (System.Exception) { }
-            bool wasStraight = false;
             bool inDown = false; float downStart = 0f;
 
             if (an != null) { try { an.Play(upClip); } catch (System.Exception) { } }
@@ -4021,31 +4028,18 @@ namespace ParryMod
                 else if (Time.time >= tEnd || (Time.time >= tMin && (an == null || !an.Playing))) break;
 
                 MutePlumeColliders(plume);
-                // Hangi hitbox: düz mü, şekilli mi?
-                float straightEnd;
-                if (inDown) straightEnd = downStart + downDur - TendrilStraightEnd;
-                else straightEnd = _plumeRetractDelay > 0f ? tStart + _plumeRetractDelay + downDur - TendrilStraightEnd : float.MaxValue;
-                bool straight = Time.time < tStart + TendrilStraightStart || Time.time >= straightEnd;
-
-                if (straight)
+                // Disable hitbox during the final 35% of the retract clip to prevent lingering ghost hits.
+                if (inDown && Time.time - downStart >= downDur * 0.65f)
                 {
-                    if (poly != null) poly.enabled = false;
-                    if (line != null) line.positionCount = 0;
-                    UpdateStraightBox(sb, sbox, sbl, trd, baseX, straightW);
+                    if (poly != null && poly.enabled) poly.enabled = false;
                 }
                 else
                 {
-                    sbox.enabled = false; if (sbl != null) sbl.positionCount = 0;
-                    if (wasStraight) lastId = -1;
                     lastId = UpdateTendrilHitbox(tsp, poly, line, lastId);
                 }
-                wasStraight = straight;
                 yield return null;
             }
-            if (sb != null) UnityEngine.Object.Destroy(sb);
-            GameObject spike = null;
             if (t != null) UnityEngine.Object.Destroy(t);
-            if (spike != null) UnityEngine.Object.Destroy(spike);
             // Son tendril de yok olunca zemindeki void insin.
             _tendrilsAlive--;
             if (_tendrilsAlive <= 0) { _tendrilsAlive = 0; if (!_voidFloorHold) _voidFloorDown = true; }
