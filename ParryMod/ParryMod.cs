@@ -3767,6 +3767,7 @@ namespace ParryMod
         {
             int gen = ++_markerGen;   // aynı anda iki izleyici çalışmasın (eskisi kendiliğinden durur)
             var done = new System.Collections.Generic.HashSet<GameObject>();
+            var markedXs = new System.Collections.Generic.List<float>();
             float timeout = Time.time + 6f;
             while (_markersWatch && gen == _markerGen && Time.time < timeout)
             {
@@ -3774,7 +3775,14 @@ namespace ParryMod
                 {
                     // Havuzdan yeni çıkan diken ilk karede eski durumunu gösterebiliyor: uyarı haline geçene kadar her karede bak.
                     if (g == null || !PlumeWaiting(g)) continue;   // sadece uyarı halindeki (henüz patlamamış) dikenler
+                    if (wave1Set != null && wave1Set.Contains(g)) continue; // Strictly isolate waves: ignore leftover Wave 1 plumes.
                     if (!done.Add(g)) continue;
+                    // Deduplicate overlapping center plumes (X < 0.8) so only one marker spawns.
+                    float gx = g.transform.position.x;
+                    bool dup = false;
+                    foreach (float mx in markedXs) if (Mathf.Abs(gx - mx) < 0.8f) { dup = true; break; }
+                    if (dup) continue;
+                    markedXs.Add(gx);
                     GameManager.instance.StartCoroutine(BubbleMarker(g));
                 }
                 yield return null;
@@ -4175,11 +4183,23 @@ namespace ParryMod
                 if (pv == null || m == null) { _holdBurst = false; _pvPunishRunning = false; yield break; }
                 _markersWatch = false;
                 _tendrilsAlive = 0;
+                // Deduplicate overlapping center plumes (PlumeL/PlumeR both start at center) so only one tendril spawns there.
+                var usedX1 = new System.Collections.Generic.List<float>();
                 int n1 = 0;
                 foreach (GameObject g in anticW1)
                 {
                     PlayMakerFSM pf1 = g != null ? g.GetComponent<PlayMakerFSM>() : null;
                     if (pf1 == null) continue;
+                    float gx = g.transform.position.x;
+                    bool isDup = false;
+                    foreach (float ux in usedX1) if (Mathf.Abs(gx - ux) < 0.8f) { isDup = true; break; }
+                    if (isDup)
+                    {
+                        if (_anticWaitOrig.TryGetValue(g, out float owDup)) { SetAnticWait(g, owDup); _anticWaitOrig.Remove(g); }
+                        g.SetActive(false);
+                        continue;
+                    }
+                    usedX1.Add(gx);
                     pf1.SendEvent("PLUMES UP");
                     if (UseVoidTendrils && _tendrilPrefabs.Count > 0) { GameManager.instance.StartCoroutine(TendrilOnPlume(g, n1)); n1++; }
                 }
@@ -4338,9 +4358,34 @@ namespace ParryMod
 
             // 2. dalgayı patlat: aynı "PLUMES UP" olayı. Pure Vessel yere saplanmış pozda kalır.
             var wave2 = new System.Collections.Generic.List<GameObject>();
-            // 2. dalga: uyarı halinde bekleyen bütün dikenler. 1. dalgada hiç patlamamış (ör. arena kenarında takılmış)
-            // dikenler de buna dahil; yoksa uyarıları yerde kalıp sonra görünmeden kendi kendine patlıyorlardı.
-            foreach (GameObject g in ActivePlumes()) if (!wave1Set.Contains(g) || PlumeWaiting(g)) wave2.Add(g);
+            var usedX2 = new System.Collections.Generic.List<float>();
+            // Strictly isolate Wave 2: only fire newly spawned waiting plumes (deduplicated by X < 0.8);
+            // cleanly deactivate any leftover waiting Wave 1 plumes instead of mixing grids.
+            foreach (GameObject g in ActivePlumes())
+            {
+                if (g == null) continue;
+                if (wave1Set.Contains(g))
+                {
+                    if (PlumeWaiting(g))
+                    {
+                        if (_anticWaitOrig.TryGetValue(g, out float owOld)) { SetAnticWait(g, owOld); _anticWaitOrig.Remove(g); }
+                        g.SetActive(false);
+                    }
+                    continue;
+                }
+                if (!PlumeWaiting(g)) continue;
+                float gx = g.transform.position.x;
+                bool isDup = false;
+                foreach (float ux in usedX2) if (Mathf.Abs(gx - ux) < 0.8f) { isDup = true; break; }
+                if (isDup)
+                {
+                    if (_anticWaitOrig.TryGetValue(g, out float owDup2)) { SetAnticWait(g, owDup2); _anticWaitOrig.Remove(g); }
+                    g.SetActive(false);
+                    continue;
+                }
+                usedX2.Add(gx);
+                wave2.Add(g);
+            }
             var st2 = new System.Collections.Generic.Dictionary<string, int>();
             foreach (GameObject g in wave2)
             {
