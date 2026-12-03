@@ -3710,14 +3710,97 @@ namespace ParryMod
         private struct TendrilPick { public int kind; public float flip; }
         private readonly System.Collections.Generic.Dictionary<GameObject, TendrilPick> _tendrilPicks =
             new System.Collections.Generic.Dictionary<GameObject, TendrilPick>();
+        private float _waveLeanDir = 1f;                 // unified lean direction per wave so adjacent tendrils stay parallel
+        private readonly System.Collections.Generic.Dictionary<int, float> _tendrilLeanCache =
+            new System.Collections.Generic.Dictionary<int, float>();
+        private readonly System.Collections.Generic.Dictionary<int, float> _tendrilBaseCenterCache =
+            new System.Collections.Generic.Dictionary<int, float>();
+        private readonly System.Collections.Generic.Dictionary<int, float> _tendrilDriftCache =
+            new System.Collections.Generic.Dictionary<int, float>();
+        private System.Collections.Generic.List<int> _uprightTendrilKinds;
+
+        // Compute standing-height center offset (baseCenter) and max lateral drift (maxDrift) per tendril prefab.
+        private void EnsureTendrilMetrics(int kind)
+        {
+            if (_tendrilBaseCenterCache.ContainsKey(kind)) return;
+            float baseSum = 0f; int baseCnt = 0;
+            float leanSum = 0f; int leanCnt = 0;
+            float maxDrift = 0f;
+            try
+            {
+                if (kind >= 0 && kind < _tendrilPrefabs.Count)
+                {
+                    tk2dSpriteAnimator an = _tendrilPrefabs[kind].GetComponent<tk2dSpriteAnimator>();
+                    string upClip = "Tendril" + (kind + 1) + " Up";
+                    tk2dSpriteAnimationClip clip = an != null && an.Library != null ? an.Library.GetClipByName(upClip) : null;
+                    if (clip != null && clip.frames != null && clip.frames.Length > 0)
+                    {
+                        var lastFr = clip.frames[clip.frames.Length - 1];
+                        if (lastFr != null && _tendrilShapes.TryGetValue(ShapeKey(lastFr.spriteCollection, lastFr.spriteId), out Vector2[] pts) && pts != null && pts.Length > 0)
+                        {
+                            float mnY = float.MaxValue, mxY = float.MinValue;
+                            foreach (Vector2 q in pts) { if (q.y < mnY) mnY = q.y; if (q.y > mxY) mxY = q.y; }
+                            float h = Mathf.Max(0.01f, mxY - mnY);
+                            float b0 = mnY + h * 0.08f, b1 = mnY + h * 0.35f;
+                            foreach (Vector2 q in pts)
+                            {
+                                if (q.y >= b0 && q.y <= b1) { baseSum += q.x; baseCnt++; }
+                                leanSum += q.x; leanCnt++;
+                            }
+                            float bc = baseCnt > 0 ? baseSum / baseCnt : (leanCnt > 0 ? leanSum / leanCnt : 0f);
+                            float d1 = mnY + h * 0.75f;
+                            foreach (Vector2 q in pts)
+                                if (q.y >= b0 && q.y <= d1) maxDrift = Mathf.Max(maxDrift, Mathf.Abs(q.x - bc));
+                            _tendrilBaseCenterCache[kind] = bc;
+                            _tendrilDriftCache[kind] = maxDrift;
+                            _tendrilLeanCache[kind] = (leanCnt > 0 && Mathf.Abs(leanSum / leanCnt - bc) > 0.02f) ? ((leanSum / leanCnt - bc) >= 0f ? 1f : -1f) : 1f;
+                            return;
+                        }
+                    }
+                }
+            }
+            catch (System.Exception) { }
+            _tendrilBaseCenterCache[kind] = 0f;
+            _tendrilDriftCache[kind] = 0f;
+            _tendrilLeanCache[kind] = 1f;
+        }
+
+        private System.Collections.Generic.List<int> UprightTendrilKinds()
+        {
+            if (_uprightTendrilKinds != null && _uprightTendrilKinds.Count > 0) return _uprightTendrilKinds;
+            var all = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<int, float>>();
+            for (int i = 0; i < _tendrilPrefabs.Count; i++)
+            {
+                EnsureTendrilMetrics(i);
+                all.Add(new System.Collections.Generic.KeyValuePair<int, float>(i, _tendrilDriftCache[i]));
+            }
+            all.Sort((a, b) => a.Value.CompareTo(b.Value));
+            _uprightTendrilKinds = new System.Collections.Generic.List<int>();
+            if (all.Count > 0)
+            {
+                // Filter out extreme C-curved tendril prefabs so safe corridors remain reliable.
+                int keepCount = Mathf.Max(1, Mathf.Min(all.Count, all.Count >= 4 ? all.Count - 1 : all.Count));
+                float minDrift = Mathf.Max(0.15f, all[0].Value);
+                for (int i = 0; i < all.Count; i++)
+                {
+                    if (i < 3 || (i < keepCount && all[i].Value <= minDrift * 1.45f))
+                        _uprightTendrilKinds.Add(all[i].Key);
+                }
+            }
+            return _uprightTendrilKinds;
+        }
 
         // Her 2. dalga dikeni için hangi tendril'in, hangi yöne dönük çıkacağı (uyarı ile tendril aynı olsun diye önceden seçilir).
         private TendrilPick PickFor(GameObject plume)
         {
             TendrilPick p;
             if (_tendrilPicks.TryGetValue(plume, out p)) return p;
-            p.kind = UnityEngine.Random.Range(0, Mathf.Max(1, _tendrilPrefabs.Count));
-            p.flip = UnityEngine.Random.value < 0.5f ? -1f : 1f;
+            var pool = UprightTendrilKinds();
+            p.kind = pool.Count > 0 ? pool[UnityEngine.Random.Range(0, pool.Count)] : UnityEngine.Random.Range(0, Mathf.Max(1, _tendrilPrefabs.Count));
+            EnsureTendrilMetrics(p.kind);
+            // Align flip with the current wave lean direction so adjacent tendrils stay parallel.
+            float naturalSign = _tendrilLeanCache.TryGetValue(p.kind, out float ls) ? ls : 1f;
+            p.flip = naturalSign * _waveLeanDir >= 0f ? 1f : -1f;
             _tendrilPicks[plume] = p;
             return p;
         }
@@ -3727,6 +3810,7 @@ namespace ParryMod
         {
             k = 1f; pos = plume.transform.position; spanMin = pos.x - 0.5f; spanMax = pos.x + 0.5f; ps = Vector3.zero; ts = Vector3.zero;
             if (_tendrilPrefabs.Count == 0) return false;
+            EnsureTendrilMetrics(pick.kind);
             GameObject prefab = _tendrilPrefabs[pick.kind];
             tk2dSpriteAnimator an = prefab.GetComponent<tk2dSpriteAnimator>();
             string upClip = "Tendril" + (pick.kind + 1) + " Up";
@@ -3738,7 +3822,10 @@ namespace ParryMod
             k = (ts.y > 0.01f && plumeH > 0.01f) ? plumeH / ts.y * TendrilScaleMul : TendrilScaleMul;
             float plumeBottom = plume.transform.position.y + ps.z * Mathf.Abs(plScale.y);
             Vector3 pp = plume.transform.position;
-            pos = new Vector3(pp.x, plumeBottom - ts.z * k, pp.z - 0.01f);
+            // Normalize ground-base center to cancel Abyss sprite pivot offset so every tendril aligns with its grid center.
+            float baseCenter = _tendrilBaseCenterCache.TryGetValue(pick.kind, out float bc) ? bc : 0f;
+            float sx0 = pick.flip * k * TendrilWidthMul;
+            pos = new Vector3(pp.x - baseCenter * sx0, plumeBottom - ts.z * k, pp.z - 0.01f);
 
             // Hasar şeklinin (son kare) zemin hizasındaki genişliği.
             try
@@ -4138,6 +4225,8 @@ namespace ParryMod
 
             if (voidMode)
             {
+                // Pick a consistent lean direction for Wave 1.
+                _waveLeanDir = UnityEngine.Random.value < 0.5f ? -1f : 1f;
                 // Oyunun kendi diken çıkışı (Plume Up) hiç olmasın: 1. dalgayı da biz void tendril olarak çıkaracağız.
                 waits = ScaleWaits(m, new[] { "Burst Pause" }, 1f);
                 foreach (var kv in waits) kv.Key.Value = 30f;
@@ -4288,6 +4377,8 @@ namespace ParryMod
             vPlumes.Value = plumeStart;
             vL.Value = center - step / 2f;
             vR.Value = center + step / 2f;
+            // Flip lean direction cleanly for Wave 2.
+            _waveLeanDir = -_waveLeanDir;
             m.SetState("Plume Gen");
             // 2. dalganın uyarı yerleri: diken ucu yerine yerden yükselen kara void baloncukları.
             _markersWatch = true;
