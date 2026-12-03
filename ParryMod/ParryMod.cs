@@ -3702,9 +3702,9 @@ namespace ParryMod
 
         private int _tendrilsAlive;
         private bool _markersWatch;
-        private const float MarkerBubbleRate = 50f;   // uyarı yerinde saniyede çıkan kara baloncuk
-        private const float MarkerWidth = 2.0f;       // uyarı sütununun en fazla genişliği (birim); asıl genişlik tendril'in hasar alanı
-        private const float MarkerMinWidth = 0.5f;    // uyarı sütununun en az genişliği
+        private const float MarkerBubbleRate = 40f;   // uyarı yerinde saniyede çıkan kara baloncuk
+        private const float MarkerWidth = 1.35f;      // max marker width (world units), matching standing-height hitbox to keep safe gaps clear
+        private const float MarkerMinWidth = 0.45f;   // uyarı sütununun en az genişliği
 
         private const float PlumeHitboxWidth = 0.55f;    // ilk 0.3 sn'deki diken hitbox'ının genişliği (1 = dikenin kendisi)
         private struct TendrilPick { public int kind; public float flip; }
@@ -3740,22 +3740,33 @@ namespace ParryMod
             Vector3 pp = plume.transform.position;
             pos = new Vector3(pp.x, plumeBottom - ts.z * k, pp.z - 0.01f);
 
-            // Hasar şeklinin (son kare) zemin hizasındaki genişliği.
+            // Sample standing-height band (gy+0.1 .. gy+1.6) across upClip frames to match ground-level hitbox width.
             try
             {
                 tk2dSpriteAnimationClip clip = an != null && an.Library != null ? an.Library.GetClipByName(upClip) : null;
                 if (clip == null || clip.frames == null || clip.frames.Length == 0) return true;
-                var fr = clip.frames[clip.frames.Length - 1];
-                Vector2[] pts;
-                if (!_tendrilShapes.TryGetValue(ShapeKey(fr.spriteCollection, fr.spriteId), out pts) || pts == null) return true;
                 float gy; if (!GroundUnderHero(out gy)) gy = plumeBottom;
-                float y0 = (gy - 0.2f - pos.y) / k, y1 = (gy + 1.5f - pos.y) / k;
+                float y0 = (gy + 0.1f - pos.y) / k, y1 = (gy + 1.6f - pos.y) / k;
                 float mn = float.MaxValue, mx = float.MinValue;
-                foreach (Vector2 q in pts) if (q.y >= y0 && q.y <= y1) { mn = Mathf.Min(mn, q.x); mx = Mathf.Max(mx, q.x); }
-                if (mn > mx) foreach (Vector2 q in pts) { mn = Mathf.Min(mn, q.x); mx = Mathf.Max(mx, q.x); }
-                float sx = pick.flip * k * TendrilWidthMul;
-                float a = pos.x + sx * mn, b = pos.x + sx * mx;
-                spanMin = Mathf.Min(a, b); spanMax = Mathf.Max(a, b);
+                foreach (var fr in clip.frames)
+                {
+                    if (fr == null) continue;
+                    Vector2[] pts;
+                    if (!_tendrilShapes.TryGetValue(ShapeKey(fr.spriteCollection, fr.spriteId), out pts) || pts == null) continue;
+                    foreach (Vector2 q in pts) if (q.y >= y0 && q.y <= y1) { mn = Mathf.Min(mn, q.x); mx = Mathf.Max(mx, q.x); }
+                }
+                if (mn > mx)
+                {
+                    var lastFr = clip.frames[clip.frames.Length - 1];
+                    if (lastFr != null && _tendrilShapes.TryGetValue(ShapeKey(lastFr.spriteCollection, lastFr.spriteId), out Vector2[] pts) && pts != null)
+                        foreach (Vector2 q in pts) { mn = Mathf.Min(mn, q.x); mx = Mathf.Max(mx, q.x); }
+                }
+                if (mn <= mx)
+                {
+                    float sx = pick.flip * k * TendrilWidthMul;
+                    float a = pos.x + sx * mn, b = pos.x + sx * mx;
+                    spanMin = Mathf.Min(a, b); spanMax = Mathf.Max(a, b);
+                }
             }
             catch (System.Exception) { }
             return true;
@@ -3816,16 +3827,24 @@ namespace ParryMod
             }
             GameObject fx = new GameObject("Parry Wave2 Marker");
             fx.transform.position = new Vector3(mx0, baseY, heroZ + 0.003f);
-            // Kara baloncuklar: aşağıdan yukarı hızla yükselip küçülerek kaybolur.
-            ParticleSystem drops = MakeParticles(fx.transform, "Marker Drops", DropTex(), mw, -0.15f, 0.3f, MarkerBubbleRate / mw,
-                new Vector2(0.4f, 0.7f), new Vector2(0.25f, 0.65f), new Color(0f, 0f, 0f, 1f), new Color(0.04f, 0.03f, 0.05f, 1f),
-                new Vector2(3.5f, 7.5f), 0.15f, 0f, 0.2f, heroLayer, heroOrder);
+            // Keep emission tight to the danger column with minimal lateral spread so safe corridors stay clear.
+            float tightW = Mathf.Max(0.32f, mw * 0.62f);
+            ParticleSystem drops = MakeParticles(fx.transform, "Marker Drops", DropTex(), tightW, -0.10f, 0.25f, 22f,
+                new Vector2(0.35f, 0.60f), new Vector2(0.18f, 0.38f), new Color(0f, 0f, 0f, 1f), new Color(0.04f, 0.03f, 0.05f, 1f),
+                new Vector2(3.8f, 7.2f), 0.02f, 0f, 0.2f, heroLayer, heroOrder);
+            // Pure Vessel pale-white vertical telegraph beam (foreground order) + crisp white rising bubbles.
+            GameObject beamGo = MakePaleBeam(fx.transform, mw, heroLayer, heroOrder + 2);
+            Color paleA = new Color(0.96f, 0.98f, 1.0f, 0.90f);
+            Color paleB = new Color(0.80f, 0.87f, 0.96f, 0.55f);
+            ParticleSystem glow = MakeParticles(fx.transform, "Marker Pale Bubbles", DropTex(), tightW, -0.05f, 0.28f, 20f,
+                new Vector2(0.30f, 0.55f), new Vector2(0.12f, 0.26f), paleA, paleB,
+                new Vector2(3.2f, 6.2f), 0.02f, 0f, 0.15f, heroLayer, heroOrder + 1);
             // Tabanda küçük koyu duman.
-            ParticleSystem smoke = MakeParticles(fx.transform, "Marker Smoke", SmokeTex(), mw * 0.8f, -0.2f, 0.2f, 10f / mw,
-                new Vector2(0.35f, 0.7f), new Vector2(0.8f, 1.6f), new Color(0.02f, 0.02f, 0.03f, 0.9f), new Color(0.08f, 0.06f, 0.1f, 0.7f),
-                new Vector2(0.6f, 1.6f), 0.1f, 30f, 1.3f, heroLayer, heroOrder);
-            drops.Play(true); smoke.Play(true);
-            drops.Emit(10); smoke.Emit(3);   // boş başlamasın, hemen belirsin
+            ParticleSystem smoke = MakeParticles(fx.transform, "Marker Smoke", SmokeTex(), tightW * 0.8f, -0.15f, 0.15f, 6f,
+                new Vector2(0.30f, 0.55f), new Vector2(0.55f, 1.0f), new Color(0.02f, 0.02f, 0.03f, 0.85f), new Color(0.08f, 0.06f, 0.1f, 0.6f),
+                new Vector2(0.6f, 1.4f), 0.03f, 30f, 1.1f, heroLayer, heroOrder);
+            drops.Play(true); glow.Play(true); smoke.Play(true);
+            drops.Emit(6); glow.Emit(7); smoke.Emit(2);   // boş başlamasın, hemen belirsin
 
             // Diken patlayana kadar (Antic bitene kadar) dikenin uyarı görüntüsünü gizli tut.
             float timeout = Time.time + 6f;
@@ -3844,11 +3863,57 @@ namespace ParryMod
                 // Kendi kendine patlarsa görünmez olmasın.
                 foreach (Renderer rd in plume.GetComponentsInChildren<Renderer>(true)) rd.enabled = true;
             }
-            // Baloncuklar dursun, havadakiler kaybolunca sil.
+            // Remove the pale telegraph beam immediately upon eruption; let bubbles fade naturally.
+            if (beamGo != null) UnityEngine.Object.Destroy(beamGo);
             if (drops != null) drops.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+            if (glow != null) glow.Stop(true, ParticleSystemStopBehavior.StopEmitting);
             if (smoke != null) smoke.Stop(true, ParticleSystemStopBehavior.StopEmitting);
             yield return new WaitForSeconds(1f);
             if (fx != null) UnityEngine.Object.Destroy(fx);
+        }
+
+        private static Sprite _paleBeamSprite;
+        private static Sprite PaleBeamSprite()
+        {
+            if (_paleBeamSprite != null) return _paleBeamSprite;
+            int w = 32, h = 64;
+            Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            Color[] px = new Color[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                float v = (float)y / (h - 1); // 0 = ground, 1 = top
+                float vFade = Mathf.Pow(1f - v, 1.45f) * Mathf.Clamp01(v / 0.06f + 0.35f);
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (float)x / (w - 1);
+                    float edge = Mathf.Sin(u * Mathf.PI);
+                    // Tight pale beam with a crisp center core so safe gaps remain unmistakable.
+                    float body = Mathf.Pow(edge, 3.0f) * 0.38f;
+                    float core = Mathf.Pow(edge, 12.0f) * 0.62f;
+                    float a = Mathf.Clamp01((body + core) * vFade);
+                    px[y * w + x] = new Color(0.95f, 0.98f, 1.0f, a);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            _paleBeamSprite = Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0f), 32f);
+            return _paleBeamSprite;
+        }
+
+        private static GameObject MakePaleBeam(Transform parent, float width, string layer, int order)
+        {
+            GameObject go = new GameObject("Marker Pale Beam");
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = new Vector3(0f, -0.05f, -0.02f);
+            SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = PaleBeamSprite();
+            sr.color = new Color(0.95f, 0.98f, 1.0f, 0.85f);
+            sr.sortingLayerName = layer;
+            sr.sortingOrder = order;
+            // Scale beam width tightly (mw * 0.55, height ~7.0 units) to leave wide dark safe lanes.
+            go.transform.localScale = new Vector3(Mathf.Clamp(width * 0.55f, 0.30f, 0.72f), 3.5f, 1f);
+            return go;
         }
 
 
