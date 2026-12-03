@@ -3918,6 +3918,27 @@ namespace ParryMod
             foreach (Collider2D c in plume.GetComponentsInChildren<Collider2D>()) if (c.enabled) c.enabled = false;
         }
 
+        private static System.Reflection.MethodInfo _onColliderCreateMethod;
+        private static bool _onColliderCreateResolved;
+        // Notify ModHooks.OnColliderCreate so hitbox viewers (e.g. DebugMod) auto-register dynamically created PolygonCollider2D.
+        private static void NotifyColliderCreated(GameObject go)
+        {
+            if (go == null) return;
+            try
+            {
+                if (!_onColliderCreateResolved)
+                {
+                    _onColliderCreateResolved = true;
+                    _onColliderCreateMethod = typeof(ModHooks).GetMethod(
+                        "OnColliderCreate",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+                        null, new[] { typeof(GameObject) }, null);
+                }
+                if (_onColliderCreateMethod != null) _onColliderCreateMethod.Invoke(null, new object[] { go });
+            }
+            catch (System.Exception) { }
+        }
+
         private IEnumerator TendrilOnPlume(GameObject plume, int index)
         {
             if (plume == null || _tendrilPrefabs.Count == 0) yield break;
@@ -4000,6 +4021,9 @@ namespace ParryMod
             bool inDown = false; float downStart = 0f;
 
             if (an != null) { try { an.Play(upClip); } catch (System.Exception) { } }
+            // Apply initial frame polygon and notify ModHooks.OnColliderCreate so hitbox viewers track live.
+            lastId = UpdateTendrilHitbox(tsp, poly, line, lastId);
+            NotifyColliderCreated(hb);
 
             // Diken geri çekilmeye başlayınca (Plume 3 / End) tendril de geri çekilsin.
             PlayMakerFSM pf = plume.GetComponent<PlayMakerFSM>();
@@ -4020,7 +4044,12 @@ namespace ParryMod
                 }
                 else if (Time.time >= tEnd || (Time.time >= tMin && (an == null || !an.Playing))) break;
 
-                MutePlumeColliders(plume);
+                // Zero-alloc mute of original plume colliders via cached colSnap.
+                for (int ci = 0; ci < colSnap.Count; ci++)
+                {
+                    Collider2D cc = colSnap[ci].Key;
+                    if (cc != null && cc.enabled) cc.enabled = false;
+                }
                 // Hangi hitbox: düz mü, şekilli mi?
                 float straightEnd;
                 if (inDown) straightEnd = downStart + downDur - TendrilStraightEnd;
@@ -4057,7 +4086,11 @@ namespace ParryMod
             {
                 string st = pf != null ? pf.ActiveStateName : "";
                 if (st == "End" || st == "Auto?" || st == "Deactivate" || st == "Recycle") break;
-                MutePlumeColliders(plume);
+                for (int ci = 0; ci < colSnap.Count; ci++)
+                {
+                    Collider2D cc = colSnap[ci].Key;
+                    if (cc != null && cc.enabled) cc.enabled = false;
+                }
                 yield return null;
             }
             foreach (var kv in dmg) if (kv.Key != null) kv.Key.damageDealt = kv.Value;
